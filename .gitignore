@@ -42,3 +42,5 @@ scripts/capture_responses.exs
 # Test scripts with credentials
 test_connection_pooling.exs
 test_with_real_api.exs
+
+.claude/settings.local.json
