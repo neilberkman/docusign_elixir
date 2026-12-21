@@ -1,5 +1,28 @@
 # Changelog
 
+## v4.1.1 (2026-12-21)
+
+No library code or dependency requirements changed in this release.
+
+### Dependencies
+
+- Update all locked dependencies. The previous lockfile had security advisories
+  against `mint`, `jose`, `hpax`, `plug`, `plug_crypto` and `bandit` (test only).
+  The critical one is CVE-2026-144982: `mint` skipped the TLS hostname check when
+  the trust store held an end-entity certificate.
+- The lockfile is not part of the Hex package, so upgrading this library does not
+  update those packages in your application. Run
+  `mix deps.update mint jose hpax plug plug_crypto`, then `mix hex.audit` to check
+  the result.
+- Finch 0.25 changes `:receive_timeout` on HTTP/2 from a limit on the whole
+  response to an idle timeout. The library passes its `:timeout` setting as
+  `:receive_timeout`, so this applies only if you enable HTTP/2 through
+  `:pool_options`.
+
+### Internal
+
+- Test on Elixir 1.18.6 / OTP 27.3, 1.19.7 / OTP 28.5 and 1.20.5 / OTP 29.2.
+
 ## v4.1.0 (2026-10-22)
 
 ### Security
