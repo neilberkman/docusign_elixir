@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- Fix the Livebook examples, which still installed `docusign ~> 3.5`, and move them to
+  `~> 4.1` and Kino 0.19.
+  - The OAuth notebook sets the OAuth hostname, without which Step 1 raised on every
+    run. Its callback server listens on localhost only and rejects a mismatched
+    `state`, refreshed tokens are kept, API errors are matched in the shape the
+    library returns, and secrets and tokens are no longer printed.
+  - The SSL notebook is rewritten. Its code fences had been broken since it was added,
+    so most cells did not compile, and it documented pool settings that do not exist.
+    It now runs without credentials and checks TLS against the DocuSign sandbox.
+  - The embedded signing notebook stops with a clear message when an earlier step
+    has not succeeded, and picks up a changed private key.
+- Fix the authorization code examples in the README and `DocuSign.Connection`. They
+  compared `is_default` to `"true"`, but it is a boolean, so no account was found, and
+  the `DocuSign.Connection` ones called a `get_token!` function that does not exist.
+
 ## v4.1.1 (2026-12-21)
 
 No library code or dependency requirements changed in this release.

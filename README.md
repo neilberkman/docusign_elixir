@@ -115,7 +115,7 @@ client = OAuth2.Client.get_token!(client, code: auth_code_from_callback)
 
 # 4. Get user info and create connection
 user_info = DocuSign.OAuth.AuthorizationCodeStrategy.get_user_info!(client)
-account = Enum.find(user_info["accounts"], &(&1["is_default"] == "true"))
+account = Enum.find(user_info["accounts"], & &1["is_default"])
 
 {:ok, conn} = DocuSign.Connection.from_oauth_client(
   client,

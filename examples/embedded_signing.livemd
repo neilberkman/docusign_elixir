@@ -1,73 +1,48 @@
 # DocuSign Embedded Signing with Elixir
 
-## Section
-
-[![Run in Livebook](https://livebook.dev/badge/v1/blue.svg)](https://livebook.dev/run?url=https://github.com/neilberkman/docusign_elixir/blob/main/examples/embedded_signing.livemd)
-
-This LiveBook demonstrates how to create a complete embedded signing experience with the DocuSign Elixir SDK. It walks you through the entire process from authentication to retrieving a signed document.
-
 ```elixir
-IO.puts("Installing dependencies...")
-
 Mix.install([
-  # For local development/testing:
-  # {:docusign, path: Path.join(__DIR__, ".."), app: false},
-  # For released version:
-  {:docusign, "~> 3.5"},
-  {:kino, "~> 0.16.0"}
+  # To run against a local checkout instead:
+  # {:docusign, path: Path.join(__DIR__, "..")},
+  {:docusign, "~> 4.1"},
+  {:kino, "~> 0.19"}
 ])
-
-IO.puts("✅ Dependencies installed successfully!")
-```
-
-## Setup for Local Development
-
-When using the local path dependency, we need to start the ClientRegistry:
-
-```elixir
-# Only needed for local development with app: false
-case Process.whereis(DocuSign.ClientRegistry) do
-  nil ->
-    {:ok, _pid} = DocuSign.ClientRegistry.start_link()
-    IO.puts("✅ Started ClientRegistry for local development")
-  pid ->
-    IO.puts("✅ ClientRegistry already running: #{inspect(pid)}")
-end
 ```
 
 ## Introduction
 
-This LiveBook demonstrates how to create an embedded signing experience with the DocuSign Elixir SDK. Embedded signing allows you to integrate the DocuSign signing process directly into your application, keeping users in your environment.
+[![Run in Livebook](https://livebook.dev/badge/v1/blue.svg)](https://livebook.dev/run?url=https://github.com/neilberkman/docusign_elixir/blob/main/examples/embedded_signing.livemd)
+
+This LiveBook walks through a complete embedded signing flow with the DocuSign Elixir SDK, from authentication to retrieving the signed document. Embedded signing integrates the DocuSign signing process directly into your application, keeping users in your environment.
 
 ## Configuration
 
-First, let's set up our DocuSign configuration:
+First, enter your DocuSign configuration. The private key, client ID and account ID are in the DocuSign admin under **Apps and Keys**:
+
+* **Private Key**: your integration's RSA private key, including the BEGIN and END lines
+* **Client ID**: your integration key
+* **Account ID**: your DocuSign account ID
+* **User ID**: the API username (a GUID) of the user to impersonate
+* **Return URL**: where the signer is redirected after signing
 
 ```elixir
 alias Kino.Input
 
-# Set up input forms for configuration
-private_key_input = Input.textarea("Private Key (PEM format)",
-  placeholder: "Paste your RSA private key here including BEGIN and END markers",
-  label: "Your DocuSign integration's private key")
-client_id_input = Input.text("Client ID (Integration Key)",
-  label: "Found in the DocuSign admin under Apps & Keys")
-account_id_input = Input.text("Account ID",
-  label: "Your DocuSign account ID (found under Apps & Keys)")
-user_id_input = Input.text("User ID",
-  label: "The API Username of the DocuSign user to impersonate")
+private_key_input = Input.textarea("Private Key (PEM format)")
+client_id_input = Input.text("Client ID (Integration Key)")
+account_id_input = Input.text("Account ID")
+user_id_input = Input.text("User ID")
 is_sandbox_input = Input.checkbox("Use Sandbox", default: true)
-return_url_input = Input.text("Return URL",
-  label: "Where the signer will be redirected after signing",
-  default: "https://www.docusign.com")
+return_url_input = Input.text("Return URL", default: "https://www.docusign.com")
 
-# Display input forms individually for proper rendering
-  Kino.render(private_key_input)
-Kino.render(client_id_input)
-Kino.render(account_id_input)
-Kino.render(user_id_input)
-Kino.render(is_sandbox_input)
-Kino.render(return_url_input)
+Kino.Layout.grid([
+  private_key_input,
+  client_id_input,
+  account_id_input,
+  user_id_input,
+  is_sandbox_input,
+  return_url_input
+])
 ```
 
 Now let's configure the DocuSign client:
@@ -92,6 +67,10 @@ Application.put_env(:docusign, :client_id, client_id)
 Application.put_env(:docusign, :private_key_contents, private_key_formatted)
 Application.put_env(:docusign, :user_id, user_id)
 
+# The SDK caches the signer it builds from the private key. Drop it so that
+# pasting a different key and re-running this cell takes effect.
+Application.delete_env(:docusign, :token_signer)
+
 # Set hostname based on sandbox selection
 hostname = if is_sandbox do
   "account-d.docusign.com"
@@ -100,7 +79,6 @@ else
 end
 Application.put_env(:docusign, :hostname, hostname)
 
-# Debug: Check configuration
 IO.puts("Configuration set:")
 IO.puts("Client ID: #{client_id}")
 IO.puts("User ID: #{user_id}")
@@ -114,14 +92,8 @@ IO.puts("Is sandbox: #{is_sandbox}")
 Let's establish a connection to the DocuSign API:
 
 ```elixir
-IO.puts("=== Starting connection attempt ===")
-
-# Create a connection with the specified user
-IO.puts("Attempting to connect with user_id: #{inspect(user_id)}")
-connection_result = DocuSign.Connection.get(user_id)
-IO.inspect(connection_result, label: "Connection result")
-
-conn = case connection_result do
+# Create a connection for the specified user
+conn = case DocuSign.Connection.get(user_id) do
   {:ok, connection} ->
     IO.puts("✅ Successfully connected to DocuSign")
     connection
@@ -156,12 +128,12 @@ conn = case connection_result do
     > `https://www.docusign.com` configured as a redirect URI.
     """) |> Kino.render()
 
-    nil # Return nil as conn value to avoid undefined variable
+    nil
 
   {:error, reason} ->
     IO.puts("❌ Failed to connect to DocuSign")
     IO.inspect(reason, label: "Error")
-    nil # Return nil as conn value to avoid undefined variable
+    nil
 end
 ```
 
@@ -170,21 +142,12 @@ end
 Let's create a form to input the recipient's information:
 
 ```elixir
-# Verify that conn is available from previous cell
-conn = conn || (
-  IO.puts("⚠️ Connection not established. Please run the previous cell to connect to DocuSign.")
-  nil
-)
-
 recipient_name_input = Input.text("Recipient Name")
 recipient_email_input = Input.text("Recipient Email")
-client_user_id_input = Input.text("Client User ID", default: "1001",
-  placeholder: "Unique identifier for the recipient")
+# Your own unique identifier for the recipient
+client_user_id_input = Input.text("Client User ID", default: "1001")
 
-# Render each input individually for proper display
-Kino.render(recipient_name_input)
-Kino.render(recipient_email_input)
-Kino.render(client_user_id_input)
+Kino.Layout.grid([recipient_name_input, recipient_email_input, client_user_id_input])
 ```
 
 ## Create a Document
@@ -238,9 +201,11 @@ encoded_document = Base.encode64(html_document)
 Now let's create an envelope specifically for embedded signing. For embedded signing, we must:
 
 1. Create an envelope with a recipient that has a `clientUserId` (this identifies the recipient as embedded)
-2. Set the envelope status to "created" (not "sent")
+2. Set the envelope status to "sent". A "created" envelope is a draft and has no signing URL
 
 ```elixir
+conn || raise "Not connected. Run the \"Create a Connection\" cell first."
+
 recipient_name = Kino.Input.read(recipient_name_input)
 recipient_email = Kino.Input.read(recipient_email_input)
 client_user_id = Kino.Input.read(client_user_id_input)
@@ -294,34 +259,19 @@ envelope_definition = %DocuSign.Model.EnvelopeDefinition{
   recipients: %DocuSign.Model.Recipients{
     signers: [signer]
   },
-  status: "sent"  # Important: For embedded signing, use "sent" (not "created")
+  status: "sent"
 }
 
 # Create the envelope using the standard API - note we use body: instead of envelopeDefinition:
-result = DocuSign.Api.Envelopes.envelopes_post_envelopes(conn, account_id, body: envelope_definition)
-
-# Create a variable to hold the envelope ID
 envelope_id =
-  try do
-    case result do
-      {:ok, response} ->
-        id = response.envelopeId
-        IO.puts("✅ Envelope created successfully!")
-        IO.puts("Envelope ID: #{id}")
+  case DocuSign.Api.Envelopes.envelopes_post_envelopes(conn, account_id, body: envelope_definition) do
+    {:ok, envelope} ->
+      IO.puts("✅ Envelope created: #{envelope.envelopeId}")
+      envelope.envelopeId
 
-        # Return the envelope ID
-        id
-
-      {:error, error} ->
-        IO.puts("❌ Failed to create envelope")
-        IO.inspect(error, label: "Error details:")
-        nil
-    end
-  rescue
-    e in KeyError ->
-      IO.puts("⚠️ Received error response with unexpected format")
-      IO.inspect(e, label: "KeyError details")
-      IO.inspect(result, label: "Full response")
+    {:error, error} ->
+      IO.puts("❌ Failed to create envelope")
+      IO.inspect(error, label: "Error details")
       nil
   end
 ```
@@ -331,105 +281,60 @@ envelope_id =
 Now that we have created the envelope, we need to generate a URL that will allow the recipient to sign the document within your application:
 
 ```elixir
-# Verify that conn is available from previous cells
-conn = conn || (
-  IO.puts("⚠️ Connection not established. Please run the previous cells to connect to DocuSign.")
-  nil
-)
-
-# Check if envelope_id is available from previous cell
-# If not defined in previous cell execution, we'll let the user input it
-
-envelope_id_input =
-  if envelope_id do
-    Input.text("Envelope ID", default: envelope_id)
-  else
-    Input.text("Envelope ID")
-  end
-
-Kino.render(envelope_id_input)
-signing_envelope_id = Kino.Input.read(envelope_id_input)
-
-# Use client_user_id from previous cell if available
-client_user_id_to_use = client_user_id
+envelope_id || raise "No envelope yet. Run the previous cell first."
 
 # Create the recipient view request properly using the DocuSign SDK model
 recipient_view_request = %DocuSign.Model.RecipientViewRequest{
   authenticationMethod: "none",
-  clientUserId: client_user_id_to_use, # Must match the clientUserId used in envelope creation
+  clientUserId: client_user_id, # Must match the clientUserId used in envelope creation
   recipientId: "1", # Must match the recipientId used in envelope creation
   returnUrl: return_url,
   userName: recipient_name,
   email: recipient_email
 }
 
-IO.puts("\nCreating recipient view URL for:")
-IO.puts("- Envelope ID: #{signing_envelope_id}")
-IO.puts("- Client User ID: #{client_user_id_to_use}")
-IO.puts("- Return URL: #{return_url}")
-
 # Get the recipient view URL using the standard API
-result = DocuSign.Api.EnvelopeViews.views_post_envelope_recipient_view(
-  conn,
-  account_id,
-  signing_envelope_id,
-  body: recipient_view_request
-)
+case DocuSign.Api.EnvelopeViews.views_post_envelope_recipient_view(
+       conn,
+       account_id,
+       envelope_id,
+       body: recipient_view_request
+     ) do
+  {:ok, view} ->
+    Kino.HTML.new("""
+    <div style="margin: 20px 0; padding: 15px; border: 1px solid #e0e0e0; border-radius: 5px; background-color: #f9f9f9;">
+      <h3 style="margin-top: 0;">Embedded Signing URL Generated</h3>
+      <p>Click the button below to open the DocuSign signing experience in a new tab. The URL is short-lived: if it has expired, run this cell again.</p>
+      <a href="#{view.url}" target="_blank" style="display: inline-block; background: #2F80ED; color: white;
+         padding: 10px 20px; text-decoration: none; border-radius: 4px; font-weight: bold;">
+        Open Signing Experience
+      </a>
+    </div>
+    """)
 
-# Create a frame at the beginning to hold the signing URL
-signing_frame = Kino.Frame.new() |> Kino.render()
-
-try do
-  case result do
-    {:ok, view_response} ->
-      signing_url = view_response.url
-      IO.puts("✅ Embedded signing URL generated successfully!")
-
-      # Render the HTML into the existing frame (replaces content instead of duplicating)
-      Kino.Frame.render(signing_frame, Kino.HTML.new("""
-      <div style="margin: 20px 0; padding: 15px; border: 1px solid #e0e0e0; border-radius: 5px; background-color: #f9f9f9;">
-        <h3 style="margin-top: 0;">Embedded Signing URL Generated</h3>
-        <p>Click the button below to open the DocuSign signing experience in a new tab:</p>
-        <a href="#{signing_url}" target="_blank" style="display: inline-block; background: #2F80ED; color: white;
-           padding: 10px 20px; text-decoration: none; border-radius: 4px; font-weight: bold;">
-          Open Signing Experience
-        </a>
-      </div>
-      """))
-
-    {:error, error} ->
-      IO.puts("❌ Failed to generate embedded signing URL")
-      IO.inspect(error, label: "Error details:")
-  end
-rescue
-  e in KeyError ->
-    IO.puts("⚠️ Received error response with unexpected format")
-    IO.inspect(e, label: "KeyError details")
-    IO.inspect(result, label: "Full response")
+  {:error, error} ->
+    IO.puts("❌ Failed to generate embedded signing URL")
+    IO.inspect(error, label: "Error details")
 end
 ```
 
 ## Envelope Status and Document Retrieval
 
-After the recipient completes the signing process, the system will automatically check the envelope status and retrieve the completed document if available.
+After the recipient has signed, run this cell or click **Refresh Status** to check the envelope and retrieve the completed document.
 
 ```elixir
+envelope_id || raise "No envelope yet. Create one first."
+
 # Create status frame to display envelope status
 status_frame = Kino.Frame.new() |> Kino.render()
 
 # Create document frame to display retrieved document
 document_frame = Kino.Frame.new() |> Kino.render()
 
-# Verify that conn is available from previous cells
-conn = conn || (
-  IO.puts("⚠️ Connection not established. Please run the previous cells to connect to DocuSign.")
-  nil
-)
-
 # Function to check status and update UI
 check_envelope_status = fn ->
   # Get envelope status using DocuSign client library
-  case DocuSign.Api.Envelopes.envelopes_get_envelope(conn, account_id, signing_envelope_id) do
+  case DocuSign.Api.Envelopes.envelopes_get_envelope(conn, account_id, envelope_id) do
     {:ok, envelope} ->
       status = envelope.status
 
@@ -451,7 +356,7 @@ check_envelope_status = fn ->
       """))
 
       # Get recipient information
-      case DocuSign.Api.EnvelopeRecipients.recipients_get_recipients(conn, account_id, signing_envelope_id) do
+      case DocuSign.Api.EnvelopeRecipients.recipients_get_recipients(conn, account_id, envelope_id) do
         {:ok, recipients} ->
           if recipients.signers && length(recipients.signers) > 0 do
             # Create a table of recipient info
@@ -477,7 +382,7 @@ check_envelope_status = fn ->
 
       # If envelope is completed, automatically retrieve the document
       if status == "completed" do
-        document_url = "/v2.1/accounts/#{account_id}/envelopes/#{signing_envelope_id}/documents/1"
+        document_url = "/v2.1/accounts/#{account_id}/envelopes/#{envelope_id}/documents/1"
 
         case DocuSign.Connection.download_file(conn, document_url, strategy: :memory) do
           {:ok, {document_content, filename, content_type}} ->
@@ -527,7 +432,7 @@ end
 # Check status immediately on cell execution
 check_envelope_status.()
 
-# Create a manual refresh button (more compatible with Kino 0.10.0)
+# Refresh on demand
 refresh_button = Kino.Control.button("Refresh Status")
 Kino.render(refresh_button)
 Kino.listen(refresh_button, fn _ -> check_envelope_status.() end)
@@ -542,7 +447,7 @@ You've learned how to:
 1. Create an envelope with a recipient specifically marked for embedded signing
    * Use status="sent" with a clientUserId to enable embedded signing
 2. Generate an embedded signing URL
-3. Automatically monitor the envelope status and download the completed document using the new FileDownloader (v2.2.1+)
+3. Check the envelope status and download the completed document
 
 In a real application, you would typically:
 

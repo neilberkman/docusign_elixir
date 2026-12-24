@@ -1,5 +1,15 @@
 # DocuSign OAuth2 Authorization Code Flow with Elixir
 
+```elixir
+Mix.install([
+  # To run against a local checkout instead:
+  # {:docusign, path: Path.join(__DIR__, "..")},
+  {:docusign, "~> 4.1"},
+  {:kino, "~> 0.19"},
+  {:bandit, "~> 1.16"}
+])
+```
+
 ## Introduction
 
 [![Run in Livebook](https://livebook.dev/badge/v1/blue.svg)](https://livebook.dev/run?url=https://github.com/neilberkman/docusign_elixir/blob/main/examples/oauth_authorization_code_flow.livemd)
@@ -14,24 +24,13 @@ The Authorization Code Flow is more secure than JWT impersonation for user-facin
 * Standard OAuth2 compliance
 * Uses proven OAuth2 library patterns
 
-```elixir
-IO.puts("Installing dependencies...")
-
-Mix.install([
-  {:docusign, "~> 3.5"},
-  {:kino, "~> 0.16.0"},
-  {:bandit, "~> 1.7"}
-])
-
-IO.puts("✅ Dependencies installed successfully!")
-```
-
 ### OAuth Callback Server
 
-Let's start a simple web server to handle the OAuth callback:
+Let's start a simple web server to handle the OAuth callback. It listens on localhost only, and accepts an authorization code only if it comes back with the `state` value we send in Step 1:
 
 ```elixir
-# Create a shared state store for OAuth data
+# Shared store for OAuth data. The callback server and the button handlers run in
+# their own processes, so they cannot use variables from the notebook.
 defmodule OAuthState do
   use Agent
 
@@ -49,7 +48,7 @@ defmodule OAuthState do
 end
 
 # Start the state store
-{:ok, _} = OAuthState.start_link([])
+Kino.start_child!(OAuthState)
 
 defmodule OAuthCallbackServer do
   use Plug.Router
@@ -58,44 +57,44 @@ defmodule OAuthCallbackServer do
   plug(:dispatch)
 
   get "/auth/docusign/callback" do
-    # Parse query parameters manually from query_string
-    query_params = if conn.query_string && conn.query_string != "" do
-      URI.decode_query(conn.query_string)
-    else
-      %{}
+    params = URI.decode_query(conn.query_string)
+    expected_state = OAuthState.get(:expected_state)
+
+    cond do
+      expected_state == nil or params["state"] != expected_state ->
+        page(conn, 400, "❌ Unexpected state", "Start again from the link in Step 1.")
+
+      code = params["code"] ->
+        OAuthState.put(:code, code)
+        OAuthState.put(:received_at, DateTime.utc_now())
+        page(conn, 200, "✅ Authorization Successful!", "You can close this window and return to LiveBook.")
+
+      true ->
+        page(conn, 400, "❌ Authorization failed", "DocuSign returned: #{params["error"] || "no code"}")
     end
-
-    code = query_params["code"]
-    state = query_params["state"]
-
-    # Store the code in our shared state
-    OAuthState.put(:code, code)
-    OAuthState.put(:state, state)
-    OAuthState.put(:received_at, DateTime.utc_now())
-
-    send_resp(conn, 200, """
-    <html>
-      <head><title>DocuSign OAuth Callback</title></head>
-      <body style="font-family: system-ui; text-align: center; padding: 50px;">
-        <h1>✅ Authorization Successful!</h1>
-        <p>You can now close this window and return to LiveBook.</p>
-        <p><strong>Authorization Code:</strong> #{String.slice(code || "none", 0, 20)}...</p>
-        <p><em>The code has been automatically captured for use in LiveBook.</em></p>
-        <script>
-          setTimeout(() => window.close(), 3000);
-        </script>
-      </body>
-    </html>
-    """)
   end
 
   match _ do
     send_resp(conn, 404, "Not found")
   end
+
+  defp page(conn, status, title, message) do
+    conn
+    |> put_resp_content_type("text/html")
+    |> send_resp(status, """
+    <html>
+      <head><title>DocuSign OAuth Callback</title></head>
+      <body style="font-family: system-ui; text-align: center; padding: 50px;">
+        <h1>#{title}</h1>
+        <p>#{Plug.HTML.html_escape(message)}</p>
+      </body>
+    </html>
+    """)
+  end
 end
 
 # Start the server
-{:ok, _} = Bandit.start_link(plug: OAuthCallbackServer, port: 4000)
+Kino.start_child!({Bandit, plug: OAuthCallbackServer, ip: :loopback, port: 4000})
 
 IO.puts("🚀 OAuth callback server started on http://localhost:4000")
 ```
@@ -113,26 +112,17 @@ The OAuth2 Authorization Code Flow consists of these steps:
 
 ### Configuration
 
-First, let's set up our DocuSign OAuth2 configuration:
+First, enter your DocuSign OAuth2 configuration. The integration key and client secret are in the DocuSign admin under **Apps and Keys**. The redirect URI must also be registered there, exactly as entered here:
 
 ```elixir
 alias Kino.Input
 
-# Set up input forms for OAuth configuration
-client_id_input = Input.text("Integration Key",
-  label: "Found in the DocuSign admin under Apps & Keys")
-client_secret_input = Input.password("Client Secret",
-  label: "Found in the DocuSign admin under Apps & Keys")
-redirect_uri_input = Input.text("Redirect URI",
-  label: "Must match what's configured in DocuSign admin",
-  default: "http://localhost:4000/auth/docusign/callback")
+client_id_input = Input.text("Integration Key")
+client_secret_input = Input.password("Client Secret")
+redirect_uri_input = Input.text("Redirect URI", default: "http://localhost:4000/auth/docusign/callback")
 is_sandbox_input = Input.checkbox("Use Sandbox", default: true)
 
-# Display input forms individually for proper rendering
-Kino.render(client_id_input)
-Kino.render(client_secret_input)
-Kino.render(redirect_uri_input)
-Kino.render(is_sandbox_input)
+Kino.Layout.grid([client_id_input, client_secret_input, redirect_uri_input, is_sandbox_input])
 ```
 
 Now let's configure the DocuSign OAuth client:
@@ -144,17 +134,16 @@ client_secret = Kino.Input.read(client_secret_input)
 redirect_uri = Kino.Input.read(redirect_uri_input)
 is_sandbox = Kino.Input.read(is_sandbox_input)
 
+hostname = if is_sandbox, do: "account-d.docusign.com", else: "account.docusign.com"
+
 # Configure DocuSign application
 Application.put_env(:docusign, :client_id, client_id)
 Application.put_env(:docusign, :client_secret, client_secret)
+Application.put_env(:docusign, :hostname, hostname)
 
-# Debug: Check configuration
-IO.puts("OAuth Configuration set:")
 IO.puts("Integration Key: #{client_id}")
-IO.puts("Client Secret: #{String.slice(client_secret, 0, 10)}...")
 IO.puts("Redirect URI: #{redirect_uri}")
-IO.puts("Is sandbox: #{is_sandbox}")
-IO.puts("Hostname: will be auto-detected from account base URI")
+IO.puts("Hostname: #{hostname}")
 ```
 
 ### Step 1: Generate Authorization URL
@@ -169,7 +158,10 @@ oauth_client = DocuSign.OAuth.AuthorizationCodeStrategy.client(
 )
 
 # Generate the authorization URL with CSRF protection
-state = "demo-state-#{:crypto.strong_rand_bytes(8) |> Base.encode16()}"
+state = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+OAuthState.put(:expected_state, state)
+OAuthState.put(:code, nil)
+
 authorization_url = OAuth2.Client.authorize_url!(
   oauth_client,
   state: state
@@ -199,40 +191,33 @@ Kino.HTML.new("""
       <li>Click the authorization link above</li>
       <li>Sign in to your DocuSign account</li>
       <li>Review the permissions and click "ALLOW ACCESS"</li>
-      <li>You'll be redirected to your redirect URI with a <code>code</code> parameter</li>
-      <li>Copy the <code>code</code> value and paste it in the next section</li>
+      <li>DocuSign redirects you to the callback server, which captures the <code>code</code></li>
+      <li>Come back here and run the next cell</li>
     </ol>
   </div>
 </div>
 """)
 ```
 
-### Step 2: Authorization Code Input
+### Step 2: Check for the Authorization Code
 
-After clicking the authorization link and granting permission, DocuSign will redirect you back to the callback server. The authorization code will be automatically captured:
+After you grant permission, DocuSign redirects you to the callback server, which captures the authorization code. Run this cell to check that it arrived:
 
 ```elixir
 # Check if we have a code from the callback
-callback_code = OAuthState.get(:code)
-callback_state = OAuthState.get(:state)
-received_at = OAuthState.get(:received_at)
-
-if callback_code do
+if OAuthState.get(:code) do
   Kino.Markdown.new("""
   ## ✅ Authorization Code Received!
 
-  **Code**: `#{String.slice(callback_code, 0, 30)}...`
-  **State**: `#{callback_state}`
-  **Received**: `#{received_at}`
+  **Received**: `#{OAuthState.get(:received_at)}`
 
-  The authorization code has been automatically captured from the OAuth callback.
+  Run the next cell soon. Authorization codes expire after a few minutes.
   """)
 else
   Kino.Markdown.new("""
   ## ⏳ Waiting for Authorization...
 
-  Please click the authorization link above and complete the OAuth flow.
-  The authorization code will appear here automatically once you authorize.
+  Click the authorization link above, complete the OAuth flow, then run this cell again.
   """)
 end
 ```
@@ -259,7 +244,7 @@ if auth_code do
     )
 
     # Store OAuth2 client for later use (in a real app, you'd store these securely)
-    Process.put(:oauth_client, oauth_client_with_tokens)
+    OAuthState.put(:oauth_client, oauth_client_with_tokens)
 
     # Extract token information for display
     token = oauth_client_with_tokens.token
@@ -274,8 +259,8 @@ if auth_code do
 
     Your authorization code has been successfully exchanged for OAuth tokens:
 
-    - **Access Token**: `#{String.slice(token.access_token, 0, 30)}...`
-    - **Refresh Token**: `#{if token.refresh_token, do: String.slice(token.refresh_token, 0, 30) <> "...", else: "Not provided"}`
+    - **Access Token**: received
+    - **Refresh Token**: #{if token.refresh_token, do: "received", else: "not provided"}
     - **Token Type**: `#{token.token_type}`
     - **Expires In**: `#{expires_in}` seconds
 
@@ -302,7 +287,7 @@ else
   Kino.Frame.render(token_frame, Kino.Markdown.new("""
   ⏳ **Waiting for authorization code...**
 
-  Please complete the authorization flow above and paste the authorization code here.
+  Please complete the authorization flow above, then run this cell again.
   """))
 end
 ```
@@ -316,7 +301,7 @@ Let's use our OAuth tokens to get information about the authenticated user and t
 user_info_frame = Kino.Frame.new() |> Kino.render()
 
 # Check if we have OAuth2 client from the previous step
-oauth_client = Process.get(:oauth_client)
+oauth_client = OAuthState.get(:oauth_client)
 
 if oauth_client do
   Kino.Frame.render(user_info_frame, Kino.Markdown.new("🔄 Fetching user information..."))
@@ -330,8 +315,7 @@ if oauth_client do
         user_info["accounts"]
         |> Enum.with_index(1)
         |> Enum.map(fn {account, index} ->
-          is_default = Map.get(account, "is_default", "false")
-          default_marker = if is_default == "true", do: " (Default)", else: ""
+          default_marker = if account["is_default"], do: " (Default)", else: ""
 
           """
           **Account #{index}#{default_marker}:**
@@ -361,7 +345,7 @@ if oauth_client do
       """))
 
     # Store user info for next step
-    Process.put(:user_info, user_info)
+    OAuthState.put(:user_info, user_info)
 
   rescue
     error ->
@@ -391,15 +375,15 @@ Now let's create a DocuSign connection using our OAuth tokens that we can use fo
 # Create frame for connection setup
 connection_frame = Kino.Frame.new() |> Kino.render()
 
-oauth_client = Process.get(:oauth_client)
-user_info = Process.get(:user_info)
+oauth_client = OAuthState.get(:oauth_client)
+user_info = OAuthState.get(:user_info)
 
 if oauth_client && user_info do
   Kino.Frame.render(connection_frame, Kino.Markdown.new("🔄 Creating DocuSign connection..."))
 
   # Find the default account or use the first one
   default_account = user_info["accounts"]
-    |> Enum.find(fn account -> Map.get(account, "is_default") == "true" end)
+    |> Enum.find(fn account -> account["is_default"] end)
 
   default_account = default_account || List.first(user_info["accounts"])
 
@@ -407,16 +391,15 @@ if oauth_client && user_info do
     account_id = default_account["account_id"]
     base_uri = "#{default_account["base_uri"]}/restapi"
 
-    # Create DocuSign connection from OAuth2 client with auto-detection
-    case DocuSign.Connection.from_oauth_client_with_detection(
+    # Create DocuSign connection from OAuth2 client
+    case DocuSign.Connection.from_oauth_client(
       oauth_client,
       account_id: account_id,
-      base_uri: base_uri,
-      auto_detect_hostname: true  # Automatically set hostname based on base_uri
+      base_uri: base_uri
     ) do
       {:ok, conn} ->
         # Store connection for API usage
-        Process.put(:docusign_connection, conn)
+        OAuthState.put(:docusign_connection, conn)
 
         Kino.Frame.render(connection_frame, Kino.Markdown.new("""
         ## ✅ DocuSign Connection Created!
@@ -468,12 +451,12 @@ Let's test our OAuth connection by making an API call to get account information
 # Create frame for API test
 api_test_frame = Kino.Frame.new() |> Kino.render()
 
-conn = Process.get(:docusign_connection)
-user_info = Process.get(:user_info)
+conn = OAuthState.get(:docusign_connection)
+user_info = OAuthState.get(:user_info)
 
 if conn && user_info do
   default_account = user_info["accounts"]
-    |> Enum.find(fn account -> Map.get(account, "is_default") == "true" end)
+    |> Enum.find(fn account -> account["is_default"] end)
   default_account = default_account || List.first(user_info["accounts"])
 
   account_id = default_account["account_id"]
@@ -506,7 +489,7 @@ if conn && user_info do
       Your application is now successfully authenticated with DocuSign using OAuth2 tokens and can make API calls on behalf of the user.
       """))
 
-    {:error, %Req.Response{status: status, body: body}} ->
+    {:error, {:http_error, status, body}} ->
       Kino.Frame.render(api_test_frame, Kino.Markdown.new("""
       ## ❌ API Call Failed
 
@@ -545,7 +528,7 @@ OAuth access tokens expire (typically after 8 hours). Here's how you can refresh
 # Create frame for token refresh demo
 refresh_frame = Kino.Frame.new() |> Kino.render()
 
-oauth_client = Process.get(:oauth_client)
+oauth_client = OAuthState.get(:oauth_client)
 
 if oauth_client && oauth_client.token && oauth_client.token.refresh_token do
   refresh_button = Kino.Control.button("🔄 Refresh Access Token")
@@ -555,10 +538,12 @@ if oauth_client && oauth_client.token && oauth_client.token.refresh_token do
     Kino.Frame.render(refresh_frame, Kino.Markdown.new("🔄 Refreshing access token..."))
 
     try do
+      # Read the client from the store: an earlier click may have replaced it
+      oauth_client = OAuthState.get(:oauth_client)
       refreshed_client = OAuth2.Client.refresh_token!(oauth_client)
 
       # Store new OAuth2 client
-      Process.put(:oauth_client, refreshed_client)
+      OAuthState.put(:oauth_client, refreshed_client)
 
       new_token = refreshed_client.token
       expires_in = if new_token.expires_at do
@@ -572,9 +557,11 @@ if oauth_client && oauth_client.token && oauth_client.token.refresh_token do
 
       Your access token has been refreshed:
 
-      - **New Access Token**: `#{String.slice(new_token.access_token, 0, 30)}...`
-      - **New Refresh Token**: `#{if new_token.refresh_token, do: String.slice(new_token.refresh_token, 0, 30) <> "...", else: "Same as before"}`
+      - **New Access Token**: received
+      - **Refresh Token**: #{if new_token.refresh_token == oauth_client.token.refresh_token, do: "unchanged", else: "rotated"}
       - **Expires In**: `#{expires_in}` seconds
+
+      Run Step 5 again to build a connection that uses the new token.
 
       💡 **Note**: Some OAuth providers rotate refresh tokens, meaning you get a new refresh token each time you refresh. Always use the latest tokens.
       """))
@@ -616,15 +603,7 @@ else
   Kino.Frame.render(refresh_frame, Kino.Markdown.new("""
   ## ℹ️ Token Refresh Not Available
 
-  #{if oauth_client && oauth_client.token do
-      if oauth_client.token.refresh_token do
-        "No refresh token available. Some OAuth flows don't provide refresh tokens."
-      else
-        "No refresh token available from the token exchange."
-      end
-    else
-      "Please complete the OAuth flow first to get tokens."
-    end}
+  #{if oauth_client, do: "DocuSign did not return a refresh token.", else: "Please complete the OAuth flow first to get tokens."}
   """))
 end
 ```
@@ -672,7 +651,3 @@ For production Phoenix applications, refer to the comprehensive examples in the 
 * Consider implementing webhook notifications for document status updates
 
 For more information, check out the [DocuSign Elixir GitHub repository](https://github.com/neilberkman/docusign_elixir) and the [official DocuSign API documentation](https://developers.docusign.com/).
-
-```
-
-```
