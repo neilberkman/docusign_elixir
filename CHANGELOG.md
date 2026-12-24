@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v4.1.2 (2026-12-24)
+
+Documentation only. No library code or dependency requirements changed in this release.
 
 ### Documentation
 
