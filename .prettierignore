@@ -4,3 +4,4 @@ cover
 deps
 priv/static
 assets/js/_hooks/
+*.livemd

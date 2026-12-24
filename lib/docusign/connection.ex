@@ -17,9 +17,9 @@ defmodule DocuSign.Connection do
       iex> oauth_client = DocuSign.OAuth.AuthorizationCodeStrategy.client(
       ...>   redirect_uri: "https://yourapp.com/auth/callback"
       ...> )
-      ...> |> DocuSign.OAuth.AuthorizationCodeStrategy.get_token!(code: "auth_code")
+      ...> |> OAuth2.Client.get_token!(code: "auth_code")
       iex> user_info = DocuSign.OAuth.AuthorizationCodeStrategy.get_user_info!(oauth_client)
-      iex> account = Enum.find(user_info["accounts"], &(&1["is_default"] == "true"))
+      iex> account = Enum.find(user_info["accounts"], & &1["is_default"])
       iex> {:ok, conn} = DocuSign.Connection.from_oauth_client(
       ...>   oauth_client,
       ...>   account_id: account["account_id"],
@@ -97,11 +97,11 @@ defmodule DocuSign.Connection do
       oauth_client = DocuSign.OAuth.AuthorizationCodeStrategy.client(
         redirect_uri: "https://yourapp.com/callback"
       )
-      |> DocuSign.OAuth.AuthorizationCodeStrategy.get_token!(code: auth_code)
+      |> OAuth2.Client.get_token!(code: auth_code)
 
       # Get user info to find account details
       user_info = DocuSign.OAuth.AuthorizationCodeStrategy.get_user_info!(oauth_client)
-      account = Enum.find(user_info["accounts"], &(&1["is_default"] == "true"))
+      account = Enum.find(user_info["accounts"], & &1["is_default"])
 
       # Create connection
       {:ok, conn} = from_oauth_client(
